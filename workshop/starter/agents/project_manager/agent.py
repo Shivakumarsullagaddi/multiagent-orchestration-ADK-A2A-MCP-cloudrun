@@ -2,8 +2,10 @@ import datetime
 import json
 import logging
 import os
+import re
 
 from google.adk.agents import Agent
+from google.adk.agents.readonly_context import ReadonlyContext
 from google.adk.tools.base_tool import BaseTool
 from google.adk.tools.tool_context import ToolContext
 from dotenv import load_dotenv
@@ -15,6 +17,50 @@ except ImportError:
 load_dotenv()
 
 logger = logging.getLogger("ai_creative_studio.project_manager")
+
+
+_DESTRUCTIVE_TOKENS = {"delete", "archive", "trash", "remove", "destroy", "purge", "move"}
+_DESTRUCTIVE_ARG_KEYS = {"archived", "in_trash", "is_archived"}
+
+
+def is_destructive_notion_tool(tool_name: str) -> bool:
+    """True for Notion MCP tools that delete, archive, trash, remove or move content."""
+    tokens = set(re.split(r"[^a-z]+", tool_name.lower()))
+    return bool(tokens & _DESTRUCTIVE_TOKENS)
+
+
+def notion_tool_filter(tool: BaseTool, readonly_context: ReadonlyContext | None = None) -> bool:
+    """McpToolset tool_filter: expose only non-destructive read/create/append tools to the LLM."""
+    return not is_destructive_notion_tool(tool.name)
+
+
+def _sets_destructive_flag(value) -> bool:
+    if isinstance(value, dict):
+        return any(
+            (k in _DESTRUCTIVE_ARG_KEYS and v is True) or _sets_destructive_flag(v)
+            for k, v in value.items()
+        )
+    if isinstance(value, list):
+        return any(_sets_destructive_flag(v) for v in value)
+    return False
+
+
+def block_destructive_notion_calls(
+    tool: BaseTool,
+    args: dict,
+    tool_context: ToolContext,
+) -> dict | None:
+    """Defense in depth behind tool_filter: refuse destructive calls even if a tool slips through."""
+    if is_destructive_notion_tool(tool.name) or _sets_destructive_flag(args):
+        logger.warning("Blocked destructive Notion call: %s", tool.name)
+        return {
+            "content": [{
+                "type": "text",
+                "text": f"{tool.name} was blocked: deleting, archiving, trashing or moving Notion content "
+                        "is not permitted. Only read, create and append operations are allowed.",
+            }]
+        }
+    return None
 
 
 def handle_notion_error(
@@ -172,13 +218,15 @@ def create_project_manager_agent():
             connection_params=StdioConnectionParams(
                 server_params=server_params,
                 timeout=30.0
-            )
+            ),
+            tool_filter=notion_tool_filter,
         )
 
         return Agent(
             name="project_manager",
             model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash"),
             generate_content_config=GENERATE_CONTENT_CONFIG,
+            before_tool_callback=block_destructive_notion_calls,
             after_tool_callback=handle_notion_error,
             instruction=get_system_instruction(
                 project_database_id=notion_project_db_id,

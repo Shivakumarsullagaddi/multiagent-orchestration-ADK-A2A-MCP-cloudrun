@@ -1,11 +1,18 @@
 """Gemini native image generation tool. Generates image, uploads to GCS, returns URI."""
 import io
 import os
+import re
 import uuid
 
 from google import genai
 from google.adk.tools import ToolContext
 from google.genai import types
+
+
+def sanitize_filename(concept_name: str) -> str:
+    """Restrict a concept name to [a-zA-Z0-9_-] so blob paths cannot escape campaign-images/."""
+    sanitized = re.sub(r"[^a-zA-Z0-9_-]", "_", str(concept_name))[:80].strip("_-")
+    return sanitized or "image"
 
 
 async def generate_image(
@@ -26,6 +33,8 @@ async def generate_image(
         {"status": "success", "gcs_uri": "gs://...", "concept_name": "..."}
         or {"status": "error", "error": "..."}
     """
+    safe_concept_name = sanitize_filename(concept_name)
+
     bucket_name = os.environ.get("GCS_IMAGES_BUCKET")
     if not bucket_name:
         return {"status": "error", "error": "GCS_IMAGES_BUCKET env var not set"}
@@ -85,10 +94,10 @@ async def generate_image(
         # - Build gcs_uri = f"gs://{bucket_name}/{blob_name}".
         gcs_uri = None
         ext = "jpg" if "jpeg" in mime_type else "png"
-        from google.cloud import storage 
+        from google.cloud import storage
         gcs_client = storage.Client(project=project_id)
         bucket = gcs_client.bucket(bucket_name)
-        blob_name = f"campaign-images/{concept_name}-{uuid.uuid4().hex[:8]}.{ext}"
+        blob_name = f"campaign-images/{safe_concept_name}-{uuid.uuid4().hex[:8]}.{ext}"
         blob = bucket.blob(blob_name)
         blob.upload_from_file(io.BytesIO(image_bytes), content_type=mime_type)
         gcs_uri = f"gs://{bucket_name}/{blob_name}"
@@ -101,11 +110,11 @@ async def generate_image(
             ext = "jpg" if "jpeg" in mime_type else "png"
             try:
                 artifact = types.Part.from_bytes(data=image_bytes, mime_type=mime_type)
-                await tool_context.save_artifact(f"{concept_name}.{ext}", artifact)
+                await tool_context.save_artifact(f"{safe_concept_name}.{ext}", artifact)
             except ValueError:
                 pass
 
-            return {"status": "success", "gcs_uri": gcs_uri, "concept_name": concept_name}
+            return {"status": "success", "gcs_uri": gcs_uri, "concept_name": safe_concept_name}
 
         return {"status": "error", "error": "Image generation incomplete - fill in the TODOs"}
 

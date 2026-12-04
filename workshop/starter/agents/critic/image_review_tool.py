@@ -1,10 +1,13 @@
 """Multimodal image review tool. Loads image from GCS via Part.from_uri()."""
+import logging
 import os
 from typing import Literal, Optional
 
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
+
+logger = logging.getLogger("ai_creative_studio.critic")
 
 
 class _GeminiReview(BaseModel):
@@ -28,6 +31,23 @@ class ImageReviewResult(BaseModel):
     error: Optional[str] = None
 
 
+ALLOWED_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def is_allowed_gcs_uri(gcs_uri: str) -> bool:
+    """Only campaign images (gs://{GCS_IMAGES_BUCKET}/campaign-images/*.png|jpg|jpeg|webp) may be reviewed."""
+    if not isinstance(gcs_uri, str) or not gcs_uri.startswith("gs://"):
+        return False
+    if ".." in gcs_uri or "\\" in gcs_uri or "%2e" in gcs_uri.lower():
+        return False
+    if not gcs_uri.lower().endswith(ALLOWED_IMAGE_EXTENSIONS):
+        return False
+    bucket = os.environ.get("GCS_IMAGES_BUCKET")
+    if bucket and not gcs_uri.startswith(f"gs://{bucket}/campaign-images/"):
+        return False
+    return True
+
+
 def review_image(gcs_uri: str, concept_name: str, campaign_context: str) -> ImageReviewResult:
     """
     Review an image stored in GCS using Gemini multimodal.
@@ -44,6 +64,14 @@ def review_image(gcs_uri: str, concept_name: str, campaign_context: str) -> Imag
         ImageReviewResult with score (1-10), approval_status (APPROVED/NEEDS_REVISION),
         and structured feedback fields. On error, status="error" and error contains the message.
     """
+    if not is_allowed_gcs_uri(gcs_uri):
+        logger.warning("Rejected GCS URI outside the campaign images allowlist")
+        return ImageReviewResult(
+            status="error",
+            concept_name=concept_name,
+            error="Rejected: gcs_uri must be a .png/.jpg/.jpeg/.webp image in the campaign-images/ folder of the campaign bucket.",
+        )
+
     project_id = os.environ.get("GOOGLE_CLOUD_PROJECT")
     location = os.environ.get("GOOGLE_CLOUD_LOCATION", "global")
     model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")

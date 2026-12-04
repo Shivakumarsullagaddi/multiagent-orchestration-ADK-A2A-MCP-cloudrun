@@ -28,6 +28,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 import env_utils
 
 # Agent configuration for deployment
+# Least-privilege service accounts created by deploy/setup_least_privilege_iam.sh
+ORCHESTRATOR_SA_NAME = "creative-director-sa"
+
 AGENTS = [
     {
         "name": "brand-strategist",
@@ -122,7 +125,7 @@ async def setup_notion_secrets(project_id: str) -> dict[str, str]:
         return {}
 
     credentials = {
-        "NOTION_TOKEN": ("notion-token", notion_token),
+        "NOTION_TOKEN": ("notion-api-key", notion_token),
         "NOTION_PROJECT_DATABASE_ID": ("notion-project-db-id", notion_db_id),
     }
     if notion_tasks_db_id:
@@ -148,20 +151,32 @@ async def setup_notion_secrets(project_id: str) -> dict[str, str]:
     return secret_refs
 
 
+async def service_account_email(name: str, project_id: str) -> str | None:
+    """Email of a dedicated service account if it exists (see setup_least_privilege_iam.sh)."""
+    email = f"{name}-sa@{project_id}.iam.gserviceaccount.com"
+    returncode, _, _ = await run_command_async([
+        "gcloud", "iam", "service-accounts", "describe", email,
+        f"--project={project_id}", "--format=value(email)",
+    ])
+    return email if returncode == 0 else None
+
+
 async def grant_pm_secret_access(project_id: str, secret_refs: dict[str, str]) -> None:
     """
-    Grant the Project Manager Cloud Run service account
-    roles/secretmanager.secretAccessor on each Notion secret.
-    Uses the default Compute Engine SA (Cloud Run default).
+    Grant the Project Manager service account roles/secretmanager.secretAccessor
+    on each Notion secret (secret-scoped, not project-wide). Uses project-manager-sa
+    when it exists, otherwise the default Compute Engine SA.
     """
     if not secret_refs:
         return
 
-    _, project_number, _ = await run_command_async([
-        "gcloud", "projects", "describe", project_id,
-        "--format=value(projectNumber)",
-    ])
-    sa_email = f"{project_number.strip()}-compute@developer.gserviceaccount.com"
+    sa_email = await service_account_email("project-manager", project_id)
+    if not sa_email:
+        _, project_number, _ = await run_command_async([
+            "gcloud", "projects", "describe", project_id,
+            "--format=value(projectNumber)",
+        ])
+        sa_email = f"{project_number.strip()}-compute@developer.gserviceaccount.com"
     print(f"   Granting Secret Manager access to {sa_email}...")
 
     for _, secret_path in secret_refs.items():
@@ -249,7 +264,7 @@ async def deploy_single_agent(
         "--platform=managed",
         f"--region={region}",
         f"--project={project_id}",
-        "--allow-unauthenticated",  # Allow public access to agent cards
+        "--no-allow-unauthenticated",  # Private: callers need roles/run.invoker + ID token
         f"--set-env-vars={env_vars}",
         "--memory=1Gi",
         "--cpu=1",
@@ -261,6 +276,15 @@ async def deploy_single_agent(
     if secret_refs:
         secrets_flag = ",".join(f"{k}={v}" for k, v in secret_refs.items())
         cmd.append(f"--set-secrets={secrets_flag}")
+
+    dedicated_sa = await service_account_email(name, project_id)
+    if dedicated_sa:
+        cmd.append(f"--service-account={dedicated_sa}")
+    else:
+        print(
+            f"   Warning: {name}-sa not found - deploying with the default compute SA. "
+            "Run deploy/setup_least_privilege_iam.sh for least-privilege identities."
+        )
 
     # Run deployment
     try:
@@ -287,7 +311,30 @@ async def deploy_single_agent(
     if name == "designer" and url and os.getenv("GCS_IMAGES_BUCKET"):
         await grant_designer_gcs_access(name, project_id, region)
 
+    if url:
+        await grant_orchestrator_invoker(name, project_id, region)
+
     return url
+
+
+async def grant_orchestrator_invoker(service_name: str, project_id: str, region: str) -> None:
+    """Allow only the Creative Director identity to invoke this private specialist."""
+    orchestrator_sa = await service_account_email(ORCHESTRATOR_SA_NAME.removesuffix("-sa"), project_id)
+    if not orchestrator_sa:
+        print(f"   Warning: {ORCHESTRATOR_SA_NAME} not found - grant roles/run.invoker on {service_name} manually")
+        return
+    returncode, _, stderr = await run_command_async([
+        "gcloud", "run", "services", "add-iam-policy-binding", service_name,
+        f"--member=serviceAccount:{orchestrator_sa}",
+        "--role=roles/run.invoker",
+        f"--region={region}",
+        f"--project={project_id}",
+        "--quiet",
+    ])
+    if returncode == 0:
+        print(f"   ✓ {orchestrator_sa} can invoke {service_name}")
+    else:
+        print(f"   Warning: Could not grant run.invoker on {service_name}: {stderr.strip()}")
 
 
 async def get_service_url(

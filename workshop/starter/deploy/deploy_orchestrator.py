@@ -56,6 +56,13 @@ PROJECT_NUMBER = os.getenv("GOOGLE_CLOUD_PROJECT_NUMBER") or subprocess.check_ou
     ["gcloud", "projects", "describe", PROJECT_ID, "--format=value(projectNumber)"],
     text=True,
 ).strip()
+ORCHESTRATOR_SA = f"creative-director-sa@{PROJECT_ID}.iam.gserviceaccount.com"
+HAS_ORCHESTRATOR_SA = subprocess.run(
+    ["gcloud", "iam", "service-accounts", "describe", ORCHESTRATOR_SA, f"--project={PROJECT_ID}"],
+    capture_output=True,
+    shell=sys.platform == "win32",
+).returncode == 0
+
 LOCATION = (
     os.getenv("CLOUD_RUN_REGION")
     or os.getenv("GCP_REGION")
@@ -173,8 +180,14 @@ def deploy_orchestrator(auto_deploy_specialists=False):
         "GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY": "true",
         "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "true",
         # SA used to sign GCS image URLs - required for get_image_links tool.
-        "SIGNING_SERVICE_ACCOUNT": f"{PROJECT_NUMBER}-compute@developer.gserviceaccount.com",
+        "SIGNING_SERVICE_ACCOUNT": ORCHESTRATOR_SA if HAS_ORCHESTRATOR_SA
+        else f"{PROJECT_NUMBER}-compute@developer.gserviceaccount.com",
+        "MAX_REVISION_ROUNDS": os.getenv("MAX_REVISION_ROUNDS", "2"),
+        "MAX_DESIGNER_CALLS": os.getenv("MAX_DESIGNER_CALLS", "5"),
+        "GCS_IMAGES_BUCKET": os.getenv("GCS_IMAGES_BUCKET", ""),
     }
+    if os.getenv("MODEL_ARMOR_TEMPLATE_ID"):
+        env_vars_dict["MODEL_ARMOR_TEMPLATE_ID"] = os.environ["MODEL_ARMOR_TEMPLATE_ID"]
 
     # =========================================================================
     # : Create AND Deploy with ALL config at once
@@ -204,6 +217,13 @@ def deploy_orchestrator(auto_deploy_specialists=False):
             "extra_packages": ["creative_director"],
             "env_vars": env_vars_dict,
         }
+        # Run as the least-privilege orchestrator identity, which holds roles/run.invoker
+        # on the private specialists (see deploy/setup_least_privilege_iam.sh).
+        if HAS_ORCHESTRATOR_SA:
+            kwargs["service_account"] = ORCHESTRATOR_SA
+        else:
+            print("   Warning: creative-director-sa not found - private specialists will reject calls. "
+                  "Run deploy/setup_least_privilege_iam.sh first.")
 
         # Check if the orchestrator with the same DISPLAY_NAME already exists
         existing_engines = list(agent_engines.list(filter=f'display_name="{DISPLAY_NAME}"'))
