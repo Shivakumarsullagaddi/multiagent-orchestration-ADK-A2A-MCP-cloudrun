@@ -21,6 +21,10 @@ Coordinated by a **Creative Director** orchestrator that sequences the agents, h
 <img width="1187" height="767" alt="image" src="https://github.com/user-attachments/assets/25451cf4-036a-4cb2-b4e1-bff6a249e9b5" />
 <img width="1062" height="566" alt="image" src="https://github.com/user-attachments/assets/a49c2c86-31d6-4905-9896-8309816cc5fb" />
 
+## Projects and tasks made by Project Manager Agent
+
+<img width="1291" height="736" alt="image" src="https://github.com/user-attachments/assets/a998abba-1864-42bb-a3f5-d2e88d0251bb" />
+
 
 ## Repository Structure
 
