@@ -17,6 +17,10 @@ Coordinated by a **Creative Director** orchestrator that sequences the agents, h
 
 <img width="1177" height="532" alt="image" src="https://github.com/user-attachments/assets/90a79fb6-849e-44b0-b76e-9a2fad12e918" />
 
+## this how final report from orchestrator looks like
+<img width="1187" height="767" alt="image" src="https://github.com/user-attachments/assets/25451cf4-036a-4cb2-b4e1-bff6a249e9b5" />
+<img width="1062" height="566" alt="image" src="https://github.com/user-attachments/assets/a49c2c86-31d6-4905-9896-8309816cc5fb" />
+
 
 ## Repository Structure
 
