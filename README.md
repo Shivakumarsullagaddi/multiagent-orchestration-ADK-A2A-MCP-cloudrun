@@ -58,6 +58,16 @@ While red-teaming the Creative Director orchestrator locally, two real-world gua
 
 <img width="785" height="455" alt="image" src="https://github.com/user-attachments/assets/5bd14dbd-3b02-4e98-9c7a-e20a5599f888" />
 
+### Configuration (`.env`)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MAX_REVISION_ROUNDS` | `2` | Revision rounds allowed after Critic feedback |
+| `MAX_DESIGNER_CALLS` | `5` | Image-generation calls allowed per session |
+| `GUARDRAIL_LLM_CLASSIFIER` | `true` | Turns the Gemini classifier on or off |
+| `GUARDRAIL_CLASSIFIER_MODEL` | `GEMINI_MODEL` | Optional lighter model for the classifier |
+
+Helps to avoid llm calls(cost) by agents
 
 ### Production Hardening Plan (Guardrails & Access Control)
 - **Input/Output Guardrails (`before_model_callback` / Model Armor):** Enforce strict domain scoping (decline off-topic queries) and block system-prompt/tool-schema extraction before the LLM responds.
